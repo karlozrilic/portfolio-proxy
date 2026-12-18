@@ -1,0 +1,70 @@
+// Run with: npx tsx scripts/upload_check.mts
+import assert from 'node:assert/strict';
+import { exportJWK, generateKeyPair, SignJWT } from 'jose';
+
+// stands in for Google's keys and R2, nothing here reaches the network
+const signer = await generateKeyPair('RS256');
+const keys = { keys: [{ ...await exportJWK(signer.publicKey), kid: 'real', alg: 'RS256', use: 'sig' }] };
+const stored: { url: string, headers: Headers, size: number }[] = [];
+let r2Status = 200;
+globalThis.fetch = (async (input: any, init: any) => {
+    const request = new Request(input, init);
+    if (request.url.startsWith('https://www.googleapis.com/')) return Response.json(keys);
+    assert.ok(request.url.startsWith('https://account.r2.cloudflarestorage.com/images/'), request.url);
+    assert.equal(request.method, 'PUT');
+    stored.push({ url: request.url, headers: request.headers, size: (await request.arrayBuffer()).byteLength });
+    return new Response('', { status: r2Status });
+}) as typeof fetch;
+
+const { default: handler } = await import('../api/upload.js');
+
+function call(req: any) {
+    return new Promise<{ status: number, body: any, headers: any }>(resolve => {
+        const headers: any = {};
+        const res: any = { setHeader(k: string, v: string) { headers[k] = v; },
+            status(status: number) { return { json: (body: any) => resolve({ status, body, headers }), end: () => resolve({ status, body: null, headers }) }; } };
+        handler({ method: 'POST', query: {}, ...req, headers: { origin: 'http://localhost:3000', ...req.headers } } as any, res);
+    });
+}
+
+process.env.FIREBASE_PROJECT_ID = 'test-project';
+process.env.ADMIN_EMAILS = 'admin@example.com';
+const sign = async (email: string) => ({ authorization: `Bearer ${await new SignJWT({ email, email_verified: true })
+    .setProtectedHeader({ alg: 'RS256', kid: 'real' })
+    .setIssuer('https://securetoken.google.com/test-project').setAudience('test-project')
+    .setIssuedAt().setExpirationTime('1h').sign(signer.privateKey)}` });
+const admin = await sign('admin@example.com');
+const good = { headers: admin, query: { folder: 'projects', name: 'My Logo (1).SVG' }, body: Buffer.from('<svg/>') };
+
+assert.equal((await call(good)).status, 500); // no R2 settings yet
+Object.assign(process.env, { R2_ACCOUNT_ID: 'account', R2_BUCKET: 'images', R2_ACCESS_KEY_ID: 'id', R2_SECRET_ACCESS_KEY: 'secret', R2_PUBLIC_URL: 'https://images.example.com/' });
+
+const preflight = await call({ method: 'OPTIONS' });
+assert.equal(preflight.status, 204);
+assert.match(preflight.headers['Access-Control-Allow-Headers'], /content-type/);
+assert.equal((await call({ ...good, method: 'GET' })).status, 405);
+assert.equal((await call({ ...good, headers: {} })).status, 401);
+assert.equal((await call({ ...good, headers: { authorization: 'Bearer garbage' } })).status, 401);
+assert.equal((await call({ ...good, headers: await sign('someone@example.com') })).status, 403);
+
+for (const query of [{ folder: 'other', name: 'a.svg' }, { folder: '../projects', name: 'a.svg' }, { name: 'a.svg' },
+    { folder: 'projects', name: 'a.html' }, { folder: 'projects', name: 'a.constructor' }, { folder: 'projects', name: 'svg' }, { folder: 'projects' }]) {
+    assert.equal((await call({ ...good, query })).status, 400, JSON.stringify(query));
+}
+assert.equal((await call({ ...good, body: undefined })).status, 400);
+assert.equal((await call({ ...good, body: Buffer.alloc(0) })).status, 400);
+assert.equal(stored.length, 0);
+
+const first = await call(good);
+assert.equal(first.status, 201);
+assert.match(first.body.url, /^https:\/\/images\.example\.com\/projects\/my-logo-1-[0-9a-f]{8}\.svg$/);
+assert.equal(stored[0].headers.get('content-type'), 'image/svg+xml');
+assert.match(stored[0].headers.get('authorization')!, /^AWS4-HMAC-SHA256 Credential=id\/\d+\/auto\/s3\/aws4_request/);
+assert.equal(stored[0].size, 6);
+assert.notEqual((await call(good)).body.url, first.body.url);
+assert.match((await call({ ...good, query: { folder: 'icons', name: '../../čšž.png' } })).body.url, /\.com\/icons\/image-[0-9a-f]{8}\.png$/);
+
+r2Status = 403;
+assert.deepEqual((await call(good)).body, { error: 'Cloudflare responded with 403' });
+
+console.log('all upload checks passed');

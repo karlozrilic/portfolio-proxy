@@ -1,5 +1,5 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
-import { createRemoteJWKSet, jwtVerify } from 'jose';
+import { requireAdmin } from './utils/admin.js';
 import { setCorsHeaders } from './utils/cors_headers.js';
 
 const REPOS: Record<string, string> = {
@@ -12,11 +12,6 @@ const SITE_URLS: Record<string, string> = {
 };
 const WORKFLOW = 'deploy.yml';
 const BRANCH = 'master';
-
-// Google's public keys for Firebase ID tokens
-const firebaseKeys = createRemoteJWKSet(
-    new URL('https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com')
-);
 
 function github(repo: string, path: string, init?: RequestInit) {
     return fetch(`https://api.github.com/repos/${repo}/${path}`, {
@@ -94,29 +89,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         return res.status(405).json({ error: 'Method not allowed' });
     }
 
-    const projectId = process.env.FIREBASE_PROJECT_ID;
-    const admins = (process.env.ADMIN_EMAILS ?? '').split(',').map(email => email.trim().toLowerCase()).filter(Boolean);
+    if (!await requireAdmin(req, res)) return;
 
-    if (!projectId || !process.env.GITHUB_TOKEN || !admins.length) {
+    if (!process.env.GITHUB_TOKEN) {
         return res.status(500).json({ error: 'Publish is not configured' });
-    }
-
-    const token = req.headers.authorization?.replace(/^Bearer /, '');
-    if (!token) {
-        return res.status(401).json({ error: 'Unauthorized' });
-    }
-
-    try {
-        const { payload } = await jwtVerify(token, firebaseKeys, {
-            issuer: `https://securetoken.google.com/${projectId}`,
-            audience: projectId,
-        });
-        const email = String(payload.email ?? '').toLowerCase();
-        if (payload.email_verified !== true || !admins.includes(email)) {
-            return res.status(403).json({ error: 'Forbidden' });
-        }
-    } catch {
-        return res.status(401).json({ error: 'Unauthorized' });
     }
 
     if (req.method === 'GET') {

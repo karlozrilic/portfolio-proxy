@@ -14,5 +14,5 @@ export function setCorsHeaders(req: VercelRequest, res: VercelResponse) {
     }
 
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST');
-    res.setHeader('Access-Control-Allow-Headers', 'x-proxy-secret, authorization');
+    res.setHeader('Access-Control-Allow-Headers', 'x-proxy-secret, authorization, content-type');
 }
