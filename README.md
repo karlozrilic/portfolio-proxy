@@ -78,6 +78,8 @@ export default withProxy(async (req: VercelRequest, res: VercelResponse) => {
 | Method | Endpoint | Description |
 |--------|----------|-------------|
 | GET | `/api/countries` | Returns list of all countries |
+| GET | `/api/publish` | Admin only. Latest and live publish of each site |
+| POST | `/api/publish?site=portfolio\|zrilich` | Admin only. Rebuilds one site |
  
 ## Deployment
  
