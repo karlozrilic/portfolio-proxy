@@ -10,6 +10,12 @@ let r2Status = 200;
 globalThis.fetch = (async (input: any, init: any) => {
     const request = new Request(input, init);
     if (request.url.startsWith('https://www.googleapis.com/')) return Response.json(keys);
+    if (request.method === 'GET') {
+        assert.equal(request.url, 'https://account.r2.cloudflarestorage.com/images?list-type=2&prefix=projects%2F');
+        assert.match(request.headers.get('authorization')!, /^AWS4-HMAC-SHA256 /);
+        const item = (key: string, day: number) => `<Contents><Key>${key}</Key><LastModified>2026-12-0${day}T10:00:00.000Z</LastModified><Size>1</Size></Contents>`;
+        return new Response(`<?xml version="1.0"?><ListBucketResult><Name>images</Name>${item('projects/', 1)}${item('projects/old.svg', 2)}${item('projects/a &amp; b.PNG', 5)}${item('projects/notes.txt', 6)}</ListBucketResult>`, { status: r2Status });
+    }
     assert.ok(request.url.startsWith('https://account.r2.cloudflarestorage.com/images/'), request.url);
     assert.equal(request.method, 'PUT');
     stored.push({ url: request.url, headers: request.headers, size: (await request.arrayBuffer()).byteLength });
@@ -42,7 +48,12 @@ Object.assign(process.env, { R2_ACCOUNT_ID: 'account', R2_BUCKET: 'images', R2_A
 const preflight = await call({ method: 'OPTIONS' });
 assert.equal(preflight.status, 204);
 assert.match(preflight.headers['Access-Control-Allow-Headers'], /content-type/);
-assert.equal((await call({ ...good, method: 'GET' })).status, 405);
+assert.equal((await call({ ...good, method: 'DELETE' })).status, 405);
+assert.equal((await call({ ...good, method: 'GET', headers: {} })).status, 401);
+assert.equal((await call({ ...good, method: 'GET', headers: await sign('someone@example.com') })).status, 403);
+assert.equal((await call({ ...good, method: 'GET', query: { folder: 'other' } })).status, 400);
+assert.deepEqual((await call({ method: 'GET', headers: admin, query: { folder: 'projects' } })).body,
+    { images: ['https://images.example.com/projects/a%20%26%20b.PNG', 'https://images.example.com/projects/old.svg'] });
 assert.equal((await call({ ...good, headers: {} })).status, 401);
 assert.equal((await call({ ...good, headers: { authorization: 'Bearer garbage' } })).status, 401);
 assert.equal((await call({ ...good, headers: await sign('someone@example.com') })).status, 403);
@@ -66,5 +77,6 @@ assert.match((await call({ ...good, query: { folder: 'icons', name: '../../čš�
 
 r2Status = 403;
 assert.deepEqual((await call(good)).body, { error: 'Cloudflare responded with 403' });
+assert.deepEqual((await call({ ...good, method: 'GET' })).body, { error: 'Cloudflare responded with 403' });
 
 console.log('all upload checks passed');
