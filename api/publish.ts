@@ -6,7 +6,12 @@ const REPOS: Record<string, string> = {
     portfolio: 'karlozrilic/karlozrilic.github.io',
     zrilich: 'karlozrilic/zrilich',
 };
+const SITE_URLS: Record<string, string> = {
+    portfolio: 'https://karlozrilic.github.io',
+    zrilich: 'https://zrilich.com',
+};
 const WORKFLOW = 'deploy.yml';
+const BRANCH = 'master';
 
 // Google's public keys for Firebase ID tokens
 const firebaseKeys = createRemoteJWKSet(
@@ -14,7 +19,7 @@ const firebaseKeys = createRemoteJWKSet(
 );
 
 function github(repo: string, path: string, init?: RequestInit) {
-    return fetch(`https://api.github.com/repos/${repo}/actions/workflows/${WORKFLOW}/${path}`, {
+    return fetch(`https://api.github.com/repos/${repo}/${path}`, {
         ...init,
         headers: {
             Authorization: `Bearer ${process.env.GITHUB_TOKEN}`,
@@ -37,12 +42,43 @@ function toRun(run: any) {
     } : null;
 }
 
+async function getRuns(repo: string): Promise<any[]> {
+    const response = await github(repo, `actions/workflows/${WORKFLOW}/runs?per_page=20`);
+    if (!response.ok) throw new Error(`GitHub responded with ${response.status}`);
+    return (await response.json()).workflow_runs;
+}
+
+// commits on the main branch that aren't on the site yet, null when GitHub can't tell
+async function getUnpublished(repo: string, liveSha: string) {
+    try {
+        const response = await github(repo, `compare/${liveSha}...${BRANCH}`);
+        if (!response.ok) return null;
+        const { ahead_by, commits } = await response.json();
+        return {
+            count: ahead_by as number,
+            // newest first
+            messages: commits.slice(-5).reverse().map((commit: any) => commit.commit.message.split('\n')[0]) as string[],
+        };
+    } catch {
+        return null;
+    }
+}
+
 // latest = the newest run in any state, live = the newest one that made it to the site
 async function getStatus(repo: string) {
-    const response = await github(repo, 'runs?per_page=20');
-    if (!response.ok) throw new Error(`GitHub responded with ${response.status}`);
-    const runs: any[] = (await response.json()).workflow_runs;
-    return { latest: toRun(runs[0]), live: toRun(runs.find(run => run.conclusion === 'success')) };
+    const runs = await getRuns(repo);
+    const live = runs.find(run => run.conclusion === 'success');
+    return { latest: toRun(runs[0]), live: toRun(live), unpublished: live ? await getUnpublished(repo, live.head_sha) : null };
+}
+
+async function isUp(url: string) {
+    try {
+        const response = await fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(5000) });
+        // Cloudflare may refuse a bot with 403 or 429, the site still works for people
+        return response.ok || response.status === 403 || response.status === 429;
+    } catch {
+        return false;
+    }
 }
 
 // Only a signed-in admin can use this.
@@ -85,11 +121,14 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
     if (req.method === 'GET') {
         res.setHeader('Cache-Control', 'no-store');
-        const sites = await Promise.all(Object.entries(REPOS).map(async ([site, repo]) => [
-            site,
-            // one site failing shouldn't hide the other
-            await getStatus(repo).catch((error: Error) => ({ latest: null, live: null, error: error.message })),
-        ]));
+        const sites = await Promise.all(Object.entries(REPOS).map(async ([site, repo]) => {
+            const [status, up] = await Promise.all([
+                // one site failing shouldn't hide the other
+                getStatus(repo).catch((error: Error) => ({ latest: null, live: null, unpublished: null, error: error.message })),
+                isUp(SITE_URLS[site]),
+            ]);
+            return [site, { ...status, up }];
+        }));
         return res.status(200).json(Object.fromEntries(sites));
     }
 
@@ -101,14 +140,14 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     // GitHub doesn't say which run it starts, so the caller waits for one that isn't this
     let previousRunId: number | null;
     try {
-        previousRunId = (await getStatus(REPOS[site])).latest?.id ?? null;
+        previousRunId = (await getRuns(REPOS[site]))[0]?.id ?? null;
     } catch (error) {
         return res.status(502).json({ error: (error as Error).message });
     }
 
-    const response = await github(REPOS[site], 'dispatches', {
+    const response = await github(REPOS[site], `actions/workflows/${WORKFLOW}/dispatches`, {
         method: 'POST',
-        body: JSON.stringify({ ref: 'master' }),
+        body: JSON.stringify({ ref: BRANCH }),
     });
 
     if (!response.ok) {

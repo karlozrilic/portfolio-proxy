@@ -11,11 +11,22 @@ const run = (id: number, status: string, conclusion: string | null) => ({
 });
 const dispatched: string[] = [];
 let zrilichDown = false;
+let compareFails = false;
+// what zrilich.com answers, the portfolio is always fine
+let zrilichSite: () => Response = () => new Response('');
 globalThis.fetch = (async (input: any, init: any) => {
     const url = String(input?.url ?? input);
     if (url.startsWith('https://www.googleapis.com/')) return Response.json(googleKeys);
+    if (url === 'https://karlozrilic.github.io') return new Response('');
+    if (url === 'https://zrilich.com') return zrilichSite();
     assert.ok(url.startsWith('https://api.github.com/repos/'), `unexpected request to ${url}`);
     if (zrilichDown && url.includes('/zrilich/')) return new Response('', { status: 404 });
+    if (url.includes('/compare/')) {
+        assert.ok(url.endsWith('/compare/abcdef1234567...master'), url);
+        if (compareFails) return new Response('', { status: 404 });
+        const messages = ['one', 'two', 'three', 'four', 'five', 'six\n\nbody'];
+        return Response.json({ ahead_by: 6, commits: messages.map(message => ({ commit: { message } })) });
+    }
     if (init?.method === 'POST') {
         dispatched.push(url);
         return new Response(null, { status: 204 });
@@ -69,6 +80,23 @@ assert.equal(status.body.zrilich.latest.finishedAt, null);
 assert.equal(status.body.zrilich.live.id, 1);
 assert.equal(status.body.zrilich.live.finishedAt, '2026-01-01T10:01:00Z');
 assert.equal(status.body.zrilich.live.message, 'title');
+assert.deepEqual(status.body.zrilich.unpublished, { count: 6, messages: ['six', 'five', 'four', 'three', 'two'] });
+assert.equal(status.body.zrilich.up, true);
+
+const down = () => { throw new TypeError('fetch failed'); };
+const answer = (code: number) => () => new Response('', { status: code });
+for (const [site, up] of [[down, false], [answer(404), false], [answer(502), false], [answer(403), true], [answer(200), true]] as const) {
+    zrilichSite = site;
+    const { body } = await call({ method: 'GET', headers: admin });
+    assert.equal(body.zrilich.up, up);
+    assert.equal(body.portfolio.up, true);
+}
+
+compareFails = true;
+const unknown = await call({ method: 'GET', headers: admin });
+assert.equal(unknown.body.zrilich.unpublished, null);
+assert.equal(unknown.body.zrilich.live.id, 1);
+compareFails = false;
 
 for (const site of ['nope', 'toString']) {
     assert.equal((await call({ method: 'POST', headers: admin, query: { site } })).status, 400);
@@ -83,6 +111,7 @@ assert.deepEqual(dispatched.map(url => url.split('/')[5]), ['karlozrilic.github.
 zrilichDown = true;
 const partial = await call({ method: 'GET', headers: admin });
 assert.equal(partial.body.zrilich.error, 'GitHub responded with 404');
+assert.equal(partial.body.zrilich.up, true);
 assert.equal(partial.body.portfolio.live.id, 1);
 assert.equal((await call({ method: 'POST', headers: admin, query: { site: 'zrilich' } })).status, 502);
 
