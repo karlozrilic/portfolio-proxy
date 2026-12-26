@@ -3,7 +3,7 @@ import { AwsClient } from 'aws4fetch';
 import { requireAdmin } from './utils/admin.js';
 import { setCorsHeaders } from './utils/cors_headers.js';
 
-const FOLDERS = ['projects', 'icons'];
+const FOLDERS = ['projects', 'icons', 'camera'];
 const TYPES: Record<string, string> = {
     svg: 'image/svg+xml',
     png: 'image/png',
@@ -13,6 +13,14 @@ const TYPES: Record<string, string> = {
     gif: 'image/gif',
     avif: 'image/avif',
 };
+// the ones that play in every browser. Only the camera folder has them
+const VIDEO_TYPES: Record<string, string> = {
+    mp4: 'video/mp4',
+    webm: 'video/webm',
+};
+const UPLOAD_LINK_SECONDS = 3600;
+// a name is never used twice, so browsers can keep it
+const CACHE_CONTROL = 'public, max-age=31536000, immutable';
 
 // newest first, R2 gives at most 1000 at once
 function parseList(xml: string, publicUrl: string) {
@@ -21,15 +29,17 @@ function parseList(xml: string, publicUrl: string) {
             key: (item.match(/<Key>(.*?)<\/Key>/s)?.[1] ?? '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&amp;/g, '&'),
             modified: item.match(/<LastModified>(.*?)<\/LastModified>/)?.[1] ?? '',
         }))
-        .filter(({ key }) => Object.keys(TYPES).includes(key.split('.').pop()!.toLowerCase()))
-        .sort((a, b) => b.modified.localeCompare(a.modified))
+        .filter(({ key }) => Object.keys({ ...TYPES, ...VIDEO_TYPES }).includes(key.split('.').pop()!.toLowerCase()))
+        .sort((first, second) => second.modified.localeCompare(first.modified))
         .map(({ key }) => `${publicUrl}/${key.split('/').map(encodeURIComponent).join('/')}`);
 }
 
 // Only a signed-in admin can use this.
-// GET ?folder=projects|icons returns the urls of the images that are already there.
-// POST ?folder=projects|icons&name=logo.svg with the file as the body (application/octet-stream)
+// GET ?folder=projects|icons|camera returns the urls of the files that are already there.
+// POST ?folder=projects|icons|camera&name=logo.svg with the file as the body (application/octet-stream)
 // puts it in the R2 bucket and returns its public url.
+// POST ?folder=camera&name=clip.mp4 without a body returns a link for uploading the video straight to the bucket,
+// because Vercel refuses bodies over 4.5 MB. The bucket's CORS policy has to allow PUT from the site.
 export default async function handler(req: VercelRequest, res: VercelResponse) {
     setCorsHeaders(req, res);
 
@@ -73,9 +83,20 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         }
     }
 
-    const [, rawName, extension] = String(req.query.name ?? '').toLowerCase().match(/^(.*)\.([a-z]+)$/s) ?? [];
-    if (!extension || !Object.keys(TYPES).includes(extension)) {
-        return res.status(400).json({ error: `Only ${Object.keys(TYPES).join(', ')} files` });
+    const [, rawName, extension] = String(req.query.name ?? '').toLowerCase().match(/^(.*)\.([a-z0-9]+)$/s) ?? [];
+    const types = folder === 'camera' ? { ...TYPES, ...VIDEO_TYPES } : TYPES;
+    if (!extension || !Object.keys(types).includes(extension)) {
+        return res.status(400).json({ error: `Only ${Object.keys(types).join(', ')} files` });
+    }
+
+    // the random part keeps a second logo.svg from replacing the first one
+    const name = rawName.replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60) || 'image';
+    const key = `${folder}/${name}-${crypto.randomUUID().slice(0, 8)}.${extension}`;
+    const headers = { 'Content-Type': types[extension], 'Cache-Control': CACHE_CONTROL };
+
+    if (Object.keys(VIDEO_TYPES).includes(extension)) {
+        const signed = await r2.sign(`${bucketUrl}/${key}?X-Amz-Expires=${UPLOAD_LINK_SECONDS}`, { method: 'PUT', aws: { signQuery: true } });
+        return res.status(200).json({ uploadUrl: signed.url, headers, url: `${publicUrl}/${key}` });
     }
 
     const file = req.body;
@@ -83,18 +104,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         return res.status(400).json({ error: 'The file is empty' });
     }
 
-    // the random part keeps a second logo.svg from replacing the first one
-    const name = rawName.replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60) || 'image';
-    const key = `${folder}/${name}-${crypto.randomUUID().slice(0, 8)}.${extension}`;
-
     try {
         const response = await r2.fetch(`${bucketUrl}/${key}`, {
             method: 'PUT',
-            headers: {
-                'Content-Type': TYPES[extension],
-                // a name is never used twice, so browsers can keep it
-                'Cache-Control': 'public, max-age=31536000, immutable',
-            },
+            headers,
             body: new Uint8Array(file),
         });
         if (!response.ok) {

@@ -80,8 +80,9 @@ export default withProxy(async (req: VercelRequest, res: VercelResponse) => {
 | GET | `/api/countries` | Returns list of all countries |
 | GET | `/api/publish` | Admin only. Latest and live publish of each site, commits that aren't published yet, and if the site is up |
 | POST | `/api/publish?site=portfolio\|zrilich` | Admin only. Rebuilds one site |
-| GET | `/api/upload?folder=projects\|icons` | Admin only. Images that are already in the bucket |
-| POST | `/api/upload?folder=projects\|icons&name=logo.svg` | Admin only. Puts an image in the R2 bucket, needs the `R2_*` variables |
+| GET | `/api/upload?folder=projects\|icons\|camera` | Admin only. Files that are already in the bucket |
+| POST | `/api/upload?folder=projects\|icons\|camera&name=logo.svg` | Admin only. Puts an image in the R2 bucket, needs the `R2_*` variables |
+| POST | `/api/upload?folder=camera&name=clip.mp4` | Admin only. Gives a link for uploading a video straight to the bucket. The bucket's CORS policy has to allow `PUT` from the site |
  
 ## Deployment
  

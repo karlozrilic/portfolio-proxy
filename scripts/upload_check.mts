@@ -27,7 +27,7 @@ const { default: handler } = await import('../api/upload.js');
 function call(req: any) {
     return new Promise<{ status: number, body: any, headers: any }>(resolve => {
         const headers: any = {};
-        const res: any = { setHeader(k: string, v: string) { headers[k] = v; },
+        const res: any = { setHeader(name: string, value: string) { headers[name] = value; },
             status(status: number) { return { json: (body: any) => resolve({ status, body, headers }), end: () => resolve({ status, body: null, headers }) }; } };
         handler({ method: 'POST', query: {}, ...req, headers: { origin: 'http://localhost:3000', ...req.headers } } as any, res);
     });
@@ -74,6 +74,24 @@ assert.match(stored[0].headers.get('authorization')!, /^AWS4-HMAC-SHA256 Credent
 assert.equal(stored[0].size, 6);
 assert.notEqual((await call(good)).body.url, first.body.url);
 assert.match((await call({ ...good, query: { folder: 'icons', name: '../../čšž.png' } })).body.url, /\.com\/icons\/image-[0-9a-f]{8}\.png$/);
+
+// a video only gets a link, the browser uploads it by itself
+const before = stored.length;
+const video = await call({ headers: admin, query: { folder: 'camera', name: 'Šibenik 1.MP4' } });
+assert.equal(video.status, 200);
+assert.match(video.body.url, /^https:\/\/images\.example\.com\/camera\/ibenik-1-[0-9a-f]{8}\.mp4$/);
+const link = new URL(video.body.uploadUrl);
+assert.equal(link.origin + link.pathname, video.body.url.replace('https://images.example.com', 'https://account.r2.cloudflarestorage.com/images'));
+assert.equal(link.searchParams.get('X-Amz-Expires'), '3600');
+assert.equal(link.searchParams.get('X-Amz-SignedHeaders'), 'host');
+assert.match(link.searchParams.get('X-Amz-Signature')!, /^[0-9a-f]{64}$/);
+assert.ok(!video.body.uploadUrl.includes('secret'));
+assert.equal(video.body.headers['Content-Type'], 'video/mp4');
+assert.equal(stored.length, before);
+assert.equal((await call({ query: { folder: 'camera', name: 'a.mp4' } })).status, 401);
+assert.equal((await call({ ...good, query: { folder: 'projects', name: 'a.mp4' } })).status, 400);
+assert.equal((await call({ ...good, query: { folder: 'camera', name: 'a.mov' } })).status, 400);
+assert.match((await call({ ...good, query: { folder: 'camera', name: 'beach.jpg' } })).body.url, /\/camera\/beach-[0-9a-f]{8}\.jpg$/);
 
 r2Status = 403;
 assert.deepEqual((await call(good)).body, { error: 'Cloudflare responded with 403' });
