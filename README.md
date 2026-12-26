@@ -83,6 +83,7 @@ export default withProxy(async (req: VercelRequest, res: VercelResponse) => {
 | GET | `/api/upload?folder=projects\|icons\|camera` | Admin only. Files that are already in the bucket |
 | POST | `/api/upload?folder=projects\|icons\|camera&name=logo.svg` | Admin only. Puts an image in the R2 bucket, needs the `R2_*` variables |
 | POST | `/api/upload?folder=camera&name=clip.mp4` | Admin only. Gives a link for uploading a video straight to the bucket. The bucket's CORS policy has to allow `PUT` from the site |
+| DELETE | `/api/upload?folder=projects\|icons\|camera&name=logo-1a2b3c4d.svg` | Admin only. Deletes a file from the bucket, unless one of the sites still shows it |
  
 ## Deployment
  

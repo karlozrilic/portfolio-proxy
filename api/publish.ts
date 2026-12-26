@@ -6,7 +6,7 @@ const REPOS: Record<string, string> = {
     portfolio: 'karlozrilic/karlozrilic.github.io',
     zrilich: 'karlozrilic/zrilich',
 };
-const SITE_URLS: Record<string, string> = {
+export const SITE_URLS: Record<string, string> = {
     portfolio: 'https://karlozrilic.github.io',
     zrilich: 'https://zrilich.com',
 };

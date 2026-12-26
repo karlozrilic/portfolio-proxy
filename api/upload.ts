@@ -1,5 +1,6 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { AwsClient } from 'aws4fetch';
+import { SITE_URLS } from './publish.js';
 import { requireAdmin } from './utils/admin.js';
 import { setCorsHeaders } from './utils/cors_headers.js';
 
@@ -18,9 +19,12 @@ const VIDEO_TYPES: Record<string, string> = {
     mp4: 'video/mp4',
     webm: 'video/webm',
 };
+const ALL_TYPES = { ...TYPES, ...VIDEO_TYPES };
 const UPLOAD_LINK_SECONDS = 3600;
 // a name is never used twice, so browsers can keep it
 const CACHE_CONTROL = 'public, max-age=31536000, immutable';
+
+const hasKnownType = (name: string) => Object.keys(ALL_TYPES).includes(name.split('.').pop()!.toLowerCase());
 
 // newest first, R2 gives at most 1000 at once
 function parseList(xml: string, publicUrl: string) {
@@ -29,9 +33,23 @@ function parseList(xml: string, publicUrl: string) {
             key: (item.match(/<Key>(.*?)<\/Key>/s)?.[1] ?? '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&amp;/g, '&'),
             modified: item.match(/<LastModified>(.*?)<\/LastModified>/)?.[1] ?? '',
         }))
-        .filter(({ key }) => Object.keys({ ...TYPES, ...VIDEO_TYPES }).includes(key.split('.').pop()!.toLowerCase()))
+        .filter(({ key }) => hasKnownType(key))
         .sort((first, second) => second.modified.localeCompare(first.modified))
         .map(({ key }) => `${publicUrl}/${key.split('/').map(encodeURIComponent).join('/')}`);
+}
+
+// The sites have their images built in, so they need the old one until they're published again.
+// A site that can't be opened doesn't count, or nothing could be deleted while it's down
+async function getSitesWith(image: string) {
+    const sites = await Promise.all(Object.values(SITE_URLS).map(async url => {
+        try {
+            const response = await fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(5000) });
+            return (await response.text()).includes(image) ? [new URL(url).host] : [];
+        } catch {
+            return [];
+        }
+    }));
+    return sites.flat();
 }
 
 // Only a signed-in admin can use this.
@@ -40,6 +58,7 @@ function parseList(xml: string, publicUrl: string) {
 // puts it in the R2 bucket and returns its public url.
 // POST ?folder=camera&name=clip.mp4 without a body returns a link for uploading the video straight to the bucket,
 // because Vercel refuses bodies over 4.5 MB. The bucket's CORS policy has to allow PUT from the site.
+// DELETE ?folder=projects|icons|camera&name=logo-1a2b3c4d.svg deletes that file, unless one of the sites still shows it.
 export default async function handler(req: VercelRequest, res: VercelResponse) {
     setCorsHeaders(req, res);
 
@@ -47,7 +66,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         return res.status(204).end();
     }
 
-    if (req.method !== 'GET' && req.method !== 'POST') {
+    if (!['GET', 'POST', 'DELETE'].includes(req.method ?? '')) {
         return res.status(405).json({ error: 'Method not allowed' });
     }
 
@@ -83,8 +102,33 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         }
     }
 
+    if (req.method === 'DELETE') {
+        const name = String(req.query.name ?? '');
+        if (name.includes('/') || !hasKnownType(name)) {
+            return res.status(400).json({ error: 'Unknown file' });
+        }
+
+        const path = `${folder}/${encodeURIComponent(name)}`;
+        const sites = await getSitesWith(`${publicUrl}/${path}`);
+        if (sites.length) {
+            return res.status(409).json({ error: `${sites.join(' and ')} still shows it, publish first` });
+        }
+
+        try {
+            const response = await r2.fetch(`${bucketUrl}/${path}`, { method: 'DELETE' });
+            if (!response.ok) {
+                console.error('R2 refused to delete:', response.status, await response.text());
+                return res.status(502).json({ error: `Cloudflare responded with ${response.status}` });
+            }
+        } catch (error) {
+            console.error('R2 delete failed:', error);
+            return res.status(502).json({ error: 'Cloudflare could not be reached' });
+        }
+        return res.status(200).json({ ok: true });
+    }
+
     const [, rawName, extension] = String(req.query.name ?? '').toLowerCase().match(/^(.*)\.([a-z0-9]+)$/s) ?? [];
-    const types = folder === 'camera' ? { ...TYPES, ...VIDEO_TYPES } : TYPES;
+    const types = folder === 'camera' ? ALL_TYPES : TYPES;
     if (!extension || !Object.keys(types).includes(extension)) {
         return res.status(400).json({ error: `Only ${Object.keys(types).join(', ')} files` });
     }
